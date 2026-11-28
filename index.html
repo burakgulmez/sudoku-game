@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sudoku Game</title>
+<style>
+  :root {
+    --bg: #f6f1e7; --fg: #2b2118; --muted: #6f6355; --card: #fffaf1; --line: #d8ccb8;
+    --light: #f0d9b5; --dark: #b58863; --accent: #2f6f4f; --bad: #c62828; --bad-soft: rgba(198,40,40,.16);
+    --good-soft: rgba(47,111,79,.18); --hi: #e0a526;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1714; --fg: #efe6d8; --muted: #a8998a; --card: #25201b; --line: #3d342c;
+      --light: #c9b18f; --dark: #8a6646; --accent: #6cc59a; --bad: #ff5a5a; --bad-soft: rgba(255,90,90,.2);
+      --good-soft: rgba(108,197,154,.2); --hi: #f2c14e; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.8rem; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  label { font-weight: 600; }
+  select, button, input[type=number] { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .45; cursor: default; }
+  .stats { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-weight: 600; flex-wrap: wrap; }
+  .actions { margin-top: 14px; }
+  #msg { margin-top: 14px; padding: 12px 14px; border-radius: 10px; min-height: 48px; border: 1px solid var(--line);
+    background: var(--card); }
+  #msg.bad { border-color: var(--bad); }
+  #msg.win { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .help { color: var(--muted); font-size: .9rem; margin-top: 18px; }
+  .square { position: relative; width: 100%; aspect-ratio: 1; }
+  #board { display: grid; grid-template-columns: repeat(9, 1fr); grid-template-rows: repeat(9, 1fr);
+    width: 100%; height: 100%; border: 3px solid var(--fg); border-radius: 4px; overflow: hidden; background: var(--card); }
+  .cell { display: flex; align-items: center; justify-content: center; font-size: min(6vw, 30px); cursor: pointer;
+    border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); user-select: none; color: var(--accent); }
+  .cell.given { color: var(--fg); font-weight: 700; }
+  .cell.c2, .cell.c5 { border-right: 2px solid var(--fg); }
+  .cell.r2, .cell.r5 { border-bottom: 2px solid var(--fg); }
+  .cell.peer { background: rgba(127,127,127,.09); }
+  .cell.same { background: var(--good-soft); }
+  .cell.sel { background: rgba(224,165,38,.35); }
+  .cell.bad { color: var(--bad); background: var(--bad-soft); }
+  .cell.try { color: var(--hi); }
+  .pad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 14px; }
+  .pad button { padding: 10px 0; font-size: 1.15rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🔢 Sudoku</h1>
+  <p class="sub">Fill the grid so that every row, column and 3×3 box contains the digits 1 to 9.</p>
+  <div class="card row">
+    <label for="level">Difficulty:</label>
+    <select id="level"><option value="40">Easy</option><option value="32" selected>Medium</option><option value="26">Hard</option></select>
+    <button class="primary" id="new">New puzzle</button>
+  </div>
+  <div style="height:16px"></div>
+  <div class="stats"><span id="count"></span><span id="status"></span></div>
+  <div class="square"><div id="board"></div></div>
+  <div class="pad" id="pad"></div>
+  <div id="msg"></div>
+  <div class="actions row">
+    <button id="hint">💡 Hint</button>
+    <button id="reset">Reset</button>
+    <button id="solve">Watch the solver</button>
+    <label class="row" style="font-weight:400">Speed <input id="speed" type="range" min="1" max="200" value="40"></label>
+  </div>
+  <p class="help">Click a cell, then type a digit (or use the buttons). Delete/Backspace or ✕ clears it.
+    Arrow keys move the selection. Conflicting digits turn red and the message box explains the clash.
+    <b>Watch the solver</b> shows a backtracking search trying digits (yellow) and undoing them when it hits a dead end.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let given = [], grid = [], solution = [], sel = null, timer = null, tries = new Set();
+
+const rowOf = i => Math.floor(i / 9), colOf = i => i % 9, boxOf = i => Math.floor(rowOf(i) / 3) * 3 + Math.floor(colOf(i) / 3);
+const peers = i => { const out = []; for (let j = 0; j < 81; j++)
+  if (j !== i && (rowOf(j) === rowOf(i) || colOf(j) === colOf(i) || boxOf(j) === boxOf(i))) out.push(j); return out; };
+const PEERS = [...Array(81).keys()].map(peers);
+const ok = (g, i, d) => PEERS[i].every(j => g[j] !== d);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// Iterative backtracking. Returns number of solutions found (stops at `limit`) and fills `out` with the first.
+function solve(g, limit = 1, random = false, out = null) {
+  g = g.slice(); const empty = []; for (let i = 0; i < 81; i++) if (!g[i]) empty.push(i);
+  const opts = empty.map(() => random ? shuffle([1,2,3,4,5,6,7,8,9]) : [1,2,3,4,5,6,7,8,9]);
+  const pos = empty.map(() => 0); let k = 0, found = 0;
+  while (k >= 0) {
+    if (k === empty.length) { found++; if (out && found === 1) out.push(...g); if (found >= limit) return found; k--; continue; }
+    const i = empty[k]; g[i] = 0;
+    while (pos[k] < 9 && !ok(g, i, opts[k][pos[k]])) pos[k]++;
+    if (pos[k] < 9) { g[i] = opts[k][pos[k]++]; k++; } else { pos[k] = 0; k--; }
+  }
+  return found;
+}
+
+function newPuzzle() {
+  stop(); const full = []; solve(Array(81).fill(0), 1, true, full); solution = full;
+  const g = full.slice(), keep = +$("level").value;
+  let filled = 81;
+  for (const i of shuffle([...Array(81).keys()])) {
+    if (filled <= keep) break;
+    const d = g[i]; g[i] = 0;
+    if (solve(g, 2) !== 1) g[i] = d; else filled--;
+  }
+  given = g.map(Boolean); grid = g.slice(); sel = null; render();
+}
+
+function conflicts() {
+  const bad = new Set(), reasons = [];
+  for (let i = 0; i < 81; i++) if (grid[i]) for (const j of PEERS[i]) if (j > i && grid[j] === grid[i]) {
+    bad.add(i); bad.add(j);
+    const where = rowOf(i) === rowOf(j) ? `row ${rowOf(i) + 1}` : colOf(i) === colOf(j) ? `column ${colOf(i) + 1}` : `box ${boxOf(i) + 1}`;
+    reasons.push(`Two ${grid[i]}s in ${where} (R${rowOf(i) + 1}C${colOf(i) + 1} and R${rowOf(j) + 1}C${colOf(j) + 1}).`);
+  }
+  return { bad, reasons };
+}
+
+function render() {
+  const board = $("board"); board.innerHTML = "";
+  const { bad, reasons } = conflicts();
+  for (let i = 0; i < 81; i++) {
+    const el = document.createElement("div"), r = rowOf(i), c = colOf(i);
+    el.className = `cell r${r} c${c}` + (given[i] ? " given" : "");
+    if (sel !== null) { if (i === sel) el.classList.add("sel");
+      else if (grid[sel] && grid[i] === grid[sel]) el.classList.add("same");
+      else if (PEERS[sel].includes(i)) el.classList.add("peer"); }
+    if (bad.has(i)) el.classList.add("bad");
+    if (tries.has(i)) el.classList.add("try");
+    el.textContent = grid[i] || "";
+    el.onclick = () => { sel = i; render(); };
+    board.appendChild(el);
+  }
+  const filled = grid.filter(Boolean).length;
+  $("count").textContent = `Filled: ${filled} / 81`;
+  const msg = $("msg"); msg.className = ""; $("status").textContent = "";
+  if (timer) msg.textContent = "The solver is trying digits… yellow digits are guesses that may be undone.";
+  else if (reasons.length) { msg.className = "bad"; $("status").textContent = "❌ Conflict";
+    msg.innerHTML = "<strong>Conflict:</strong><ul style='margin:6px 0 0;padding-left:20px'>" +
+      [...new Set(reasons)].map(r => `<li>${r}</li>`).join("") + "</ul>"; }
+  else if (filled === 81) { msg.className = "win"; $("status").textContent = "🏆 Solved"; msg.textContent = "Solved! Every row, column and box is correct."; }
+  else msg.textContent = sel === null ? "Select a cell to start." : given[sel] ? "This digit is part of the puzzle and cannot be changed." : "Type a digit from 1 to 9.";
+}
+
+function put(d) {
+  if (sel === null || given[sel] || timer) return;
+  grid[sel] = d; render();
+}
+
+const pad = $("pad");
+for (let d = 1; d <= 9; d++) { const b = document.createElement("button"); b.textContent = d; b.onclick = () => put(d); pad.appendChild(b); }
+const x = document.createElement("button"); x.textContent = "✕"; x.setAttribute("aria-label", "Clear cell"); x.onclick = () => put(0); pad.appendChild(x);
+
+document.addEventListener("keydown", e => {
+  if (e.key >= "1" && e.key <= "9") put(+e.key);
+  else if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") put(0);
+  else if (sel !== null && e.key.startsWith("Arrow")) {
+    const d = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    sel = (sel + d + 81) % 81; render(); e.preventDefault();
+  }
+});
+
+function stop() { clearTimeout(timer); timer = null; tries.clear(); }
+
+$("new").onclick = newPuzzle;
+$("reset").onclick = () => { stop(); grid = grid.map((d, i) => given[i] ? d : 0); render(); };
+$("hint").onclick = () => {
+  stop();
+  const { bad } = conflicts();
+  const wrong = grid.findIndex((d, i) => d && !given[i] && d !== solution[i]);
+  if (wrong >= 0) { sel = wrong; render(); $("msg").className = "bad";
+    $("msg").innerHTML = `<strong>Hint:</strong> the ${grid[wrong]} in row ${rowOf(wrong) + 1}, column ${colOf(wrong) + 1} is wrong` +
+      (bad.has(wrong) ? "." : " (it does not clash yet, but it leads to a dead end)."); return; }
+  // pick the empty cell with the fewest candidates
+  let best = -1, bestN = 10;
+  for (let i = 0; i < 81; i++) if (!grid[i]) { const n = [1,2,3,4,5,6,7,8,9].filter(d => ok(grid, i, d)).length; if (n < bestN) { best = i; bestN = n; } }
+  if (best < 0) return;
+  grid[best] = solution[best]; sel = best; render();
+  $("msg").innerHTML = `<strong>Hint:</strong> row ${rowOf(best) + 1}, column ${colOf(best) + 1} is ${solution[best]}` +
+    (bestN === 1 ? " — it was the only digit that fits there." : ".");
+};
+
+// Animated solver: a generator that yields after every guess or undo
+function* steps() {
+  grid = grid.map((d, i) => given[i] ? d : 0);
+  const empty = []; for (let i = 0; i < 81; i++) if (!grid[i]) empty.push(i);
+  const pos = empty.map(() => 1); let k = 0;
+  while (k >= 0 && k < empty.length) {
+    const i = empty[k]; grid[i] = 0;
+    while (pos[k] <= 9 && !ok(grid, i, pos[k])) pos[k]++;
+    if (pos[k] <= 9) { grid[i] = pos[k]++; tries.add(i); k++; } else { pos[k] = 1; tries.delete(i); k--; }
+    yield;
+  }
+}
+$("solve").onclick = () => {
+  stop(); sel = null; const it = steps(); let n = 0;
+  const tick = () => {
+    const per = Math.max(1, Math.round(+$("speed").value / 10));
+    for (let s = 0; s < per; s++) { n++; if (it.next().done) { timer = null; tries.clear(); render();
+      $("msg").textContent = `Solved by backtracking in ${n} steps (each step is one guess or one undo).`; return; } }
+    render(); timer = setTimeout(tick, Math.max(0, 200 - +$("speed").value));
+  };
+  timer = setTimeout(tick, 0);
+};
+newPuzzle();
+</script>
+</body>
+</html>
